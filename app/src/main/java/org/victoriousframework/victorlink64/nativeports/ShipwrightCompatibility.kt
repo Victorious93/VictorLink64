@@ -70,6 +70,10 @@ object ShipwrightCompatibility {
         var romOrder: Order? = null
         var version = 0L
         while (true) {
+            if (total == 64 * MIB) {
+                if (input.read() != -1) return Result.Unsupported("Unsupported ROM length.")
+                break
+            }
             var n = 0
             while (n < buf.size) {
                 val got = input.read(buf, n, buf.size - n)
