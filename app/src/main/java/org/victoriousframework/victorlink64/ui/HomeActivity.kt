@@ -223,6 +223,39 @@ fun LibraryScreen() {
     var scanInfo by remember { mutableStateOf<ScanResult?>(null) }
     var addedCount by remember { mutableStateOf(org.victoriousframework.victorlink64.library.LibraryScanner.addedFiles(ctx).size) }
     var showProblems by remember { mutableStateOf(false) }
+    var nativeCheckRunning by remember { mutableStateOf(false) }
+    var nativeCheckResult by remember { mutableStateOf<String?>(null) }
+
+    fun checkNativePort(g: Game) {
+        if (nativeCheckRunning || org.victoriousframework.victorlink64.library.ImportProgress.state != null) return
+        nativeCheckRunning = true
+        scope.launch {
+            try {
+                nativeCheckResult = withContext(Dispatchers.IO) {
+                    val uri = org.victoriousframework.victorlink64.library.GameLauncher.prepare(ctx, g)
+                    if (uri == null) return@withContext null
+                    val result = ctx.contentResolver.openInputStream(uri)?.use {
+                        org.victoriousframework.victorlink64.nativeports.ShipwrightCompatibility.inspect(it)
+                    } ?: return@withContext "Could not read this ROM."
+                    when (result) {
+                        is org.victoriousframework.victorlink64.nativeports.ShipwrightCompatibility.Result.Supported -> {
+                            val abiNote = if ("arm64-v8a" in android.os.Build.SUPPORTED_ABIS) "" else
+                                "\nThis device does not advertise ARM64 support."
+                            "${result.edition} is accepted by the pinned Shipwright extractor. Expected game archive: ${result.outputArchive}." +
+                                "\nThe native runtime is not integrated yet. Original N64 play remains available." + abiNote
+                        }
+                        is org.victoriousframework.victorlink64.nativeports.ShipwrightCompatibility.Result.Unsupported -> result.reason
+                    }
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                nativeCheckResult = "Could not check this ROM. Check its file access and archive integrity."
+            } finally {
+                nativeCheckRunning = false
+            }
+        }
+    }
     val hasSource = folder != null || addedCount > 0
 
     fun refresh() {
@@ -259,6 +292,15 @@ fun LibraryScreen() {
     LaunchedEffect(folder) { refresh() }
     org.victoriousframework.victorlink64.library.UnpackDialog()
     if (showProblems) org.victoriousframework.victorlink64.library.ProblemsDialog(scanInfo?.problems.orEmpty()) { showProblems = false }
+    nativeCheckResult?.let { message ->
+        AlertDialog(
+            onDismissRequest = { nativeCheckResult = null },
+            title = { Text("Native port compatibility") },
+            text = { Text(message) },
+            confirmButton = { TextButton(onClick = { nativeCheckResult = null }) { Text("Close") } }
+        )
+    }
+
 
     Column(Modifier.fillMaxSize().padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -336,7 +378,7 @@ fun LibraryScreen() {
                     Row(
                         Modifier.fillMaxWidth().clip16().background(NavyCard)
                             .border(1.dp, NeonBlue.copy(alpha = .35f), RoundedCornerShape(16.dp))
-                            .clickable { Thread { launchGame(ctx, g) }.start() }
+                            .clickable(enabled = !nativeCheckRunning) { Thread { launchGame(ctx, g) }.start() }
                             .padding(16.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -347,6 +389,11 @@ fun LibraryScreen() {
                         Column(Modifier.weight(1f)) {
                             Text(g.name + (g.disc?.let { " · Disc $it" } ?: ""), color = Color.White, fontWeight = FontWeight.SemiBold)
                             Text(org.victoriousframework.victorlink64.library.gameSubtitle(g), color = Muted, fontSize = 12.sp)
+                        }
+                        if (!g.snes && g.hw == null) {
+                            IconButton(onClick = { checkNativePort(g) }, enabled = !nativeCheckRunning) {
+                                Icon(Icons.Filled.Info, "Check Shipwright native port compatibility", tint = NeonBlue)
+                            }
                         }
                         PlayBadge("Play")
                     }
